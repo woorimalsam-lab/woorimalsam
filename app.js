@@ -6,12 +6,12 @@ import { academicEvents, academicMeta } from "./academic-calendar.js";
 // ============================================================
 // 일정 분류 정의 (표시 순서: 개인 → 업무 → 교과)
 const CATEGORIES = {
-  personal: { label: "개인", color: "#8b5cf6", googleColorId: "3" },   // 보라
-  work:     { label: "업무", color: "#3b6ef5", googleColorId: "9" },   // 파랑
-  subject:  { label: "교과", color: "#1c9963", googleColorId: "10" },  // 초록
+  personal: { label: "개인", color: "#7c4deb", googleColorId: "3" },   // 보라
+  work:     { label: "업무", color: "#3a63f0", googleColorId: "9" },   // 파랑
+  subject:  { label: "교과", color: "#17804f", googleColorId: "10" },  // 초록
 };
-const ACADEMIC_COLOR = "#e08a1e";  // 학사(주황)
-const HOLIDAY_COLOR = "#e5484d";   // 공휴일(빨강)
+const ACADEMIC_COLOR = "#b35a06";  // 학사(주황)
+const HOLIDAY_COLOR = "#d13438";   // 공휴일(빨강)
 
 function catColor(ev) {
   if (ev.category === "academic") return ev.holiday ? HOLIDAY_COLOR : ACADEMIC_COLOR;
@@ -1386,7 +1386,7 @@ function unsubscribeState() {
 const SYNC_LABELS = {
   students: "학생 명단", seating: "자리배치", attendance: "출결",
   observations: "학생관찰", progress: "수업진도", picklog: "뽑기 기록",
-  settings: "설정", memocats: "메모 항목",
+  settings: "설정", memocats: "메모 항목", groupsets: "저장한 모둠",
 };
 function countOf(d) {
   if (!d) return 0;
@@ -2765,7 +2765,7 @@ function pickNumber() {
 //  도구 — 돌림판 / 소음 측정기 / 시계 / 신호등 / 화이트보드
 //  (i-Scream 툴킷 참고 보강)
 // ============================================================
-const WHEEL_COLORS = ["#3b6ef5", "#1c9963", "#e08a1e", "#e5484d", "#8b5cf6", "#0d9488", "#d6409f", "#64748b"];
+const WHEEL_COLORS = ["#3a63f0", "#17804f", "#b35a06", "#d13438", "#7c4deb", "#0b7a70", "#b8327f", "#5b677a"];
 let wheelItems = [], wheelRotation = 0, wheelSpinning = false;
 
 function polarXY(cx, cy, r, deg) {
@@ -2785,6 +2785,8 @@ function drawWheel() {
   const n = wheelItems.length;
   if (!n) { svg.innerHTML = '<text x="100" y="105" text-anchor="middle" fill="#9aa3b2" font-size="12">항목을 입력하세요</text>'; return; }
   const slice = 360 / n;
+  const radial = n > 10;   // 칸이 좁으면 글씨를 바깥쪽으로 눕혀 서로 겹치지 않게
+  const fontSize = n > 24 ? 6.5 : radial ? 8 : 9;
   let html = "";
   for (let i = 0; i < n; i++) {
     const a0 = i * slice, a1 = (i + 1) * slice;
@@ -2793,8 +2795,9 @@ function drawWheel() {
     const large = slice > 180 ? 1 : 0;
     html += `<path d="M100 100 L${x0.toFixed(1)} ${y0.toFixed(1)} A95 95 0 ${large} 1 ${x1.toFixed(1)} ${y1.toFixed(1)} Z" fill="${WHEEL_COLORS[i % WHEEL_COLORS.length]}"/>`;
     const [tx, ty] = polarXY(100, 100, 62, a0 + slice / 2);
+    const turn = a0 + slice / 2 - (radial ? 90 : 0);
     const label = wheelItems[i].length > 6 ? wheelItems[i].slice(0, 6) + "…" : wheelItems[i];
-    html += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" fill="#fff" font-size="9" font-weight="700" transform="rotate(${(a0 + slice / 2).toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)})">${escapeHtml(label)}</text>`;
+    html += `<text x="${tx.toFixed(1)}" y="${ty.toFixed(1)}" text-anchor="middle" dominant-baseline="middle" fill="#fff" font-size="${fontSize}" font-weight="700" transform="rotate(${turn.toFixed(1)} ${tx.toFixed(1)} ${ty.toFixed(1)})">${escapeHtml(label)}</text>`;
   }
   html += '<circle cx="100" cy="100" r="10" fill="#fff" stroke="#d9dde3"/>';
   svg.innerHTML = html;
