@@ -1,6 +1,8 @@
-// 2026학년도 학사일정 (자동 생성 — 원본: 학교 학사일정 구글시트)
-// 시트가 바뀌면 이 파일만 교체하면 됩니다.
-export const academicMeta = { label: "2026학년도 학사일정", note: "학사일정은 변동될 수 있음 (2026.4.13. 기준)" };
+// 2026·2027학년도 학사일정
+//  - 2026학년도 원본: 학교 학사일정 구글시트
+//  - 2027학년도 원본: "2027학년도 학사일정(안) 배포용" PDF — 확정본이 나오면 다시 맞춰 볼 것
+// 일정이 바뀌면 이 파일만 고치면 됩니다.
+export const academicMeta = { label: "2026·2027학년도 학사일정", note: "학사일정은 변동될 수 있음 (2026학년도 2026.4.13. 기준, 2027학년도는 안)" };
 
 export const academicEvents = [
   { date: "2026-03-02", title: "대체공휴일", holiday: true },
@@ -71,5 +73,74 @@ export const academicEvents = [
   { date: "2027-02-06", title: "설연휴", holiday: true },
   { date: "2027-02-07", title: "설날", holiday: true },
   { date: "2027-02-08", title: "설연휴", holiday: true },
-  { date: "2027-02-09", title: "대체휴일", holiday: true }
+  { date: "2027-02-09", title: "대체휴일", holiday: true },
+
+  // ---------- 2027학년도 (안) ----------
+  { date: "2027-03-01", title: "삼일절", holiday: true },
+  { date: "2027-03-02", title: "입학식(1)", holiday: false },
+  { date: "2027-03-02", title: "개학식(2,3)", holiday: false },
+  { date: "2027-03-19", title: "학부모총회", holiday: false },
+  { date: "2027-03-24", title: "전국연합평가(1,2,3)", holiday: false },
+  { date: "2027-04-08", title: "수학여행(2)", holiday: false },
+  { date: "2027-04-09", title: "수학여행(2)", holiday: false },
+  { date: "2027-04-09", title: "체험학습(1)", holiday: false },
+  { date: "2027-04-10", title: "수학여행(2)", holiday: false },
+  { date: "2027-04-12", title: "2학년 대체휴업", holiday: false },
+  { date: "2027-04-26", title: "1차 정기시험", holiday: false },
+  { date: "2027-04-27", title: "1차 정기시험", holiday: false },
+  { date: "2027-04-28", title: "1차 정기시험", holiday: false },
+  { date: "2027-04-29", title: "1차 정기시험", holiday: false },
+  { date: "2027-05-01", title: "노동절", holiday: true },
+  { date: "2027-05-03", title: "대체휴일", holiday: true },
+  { date: "2027-05-04", title: "재량휴업일", holiday: true },
+  { date: "2027-05-05", title: "어린이날", holiday: true },
+  { date: "2027-05-11", title: "전국연합평가(3)", holiday: false },
+  { date: "2027-05-13", title: "부처님오신날", holiday: true },
+  { date: "2027-05-14", title: "체육대회(1,2)", holiday: false },
+  { date: "2027-05-14", title: "현장체험학습(3)", holiday: false },
+  { date: "2027-06-03", title: "전국연합평가(1,2)", holiday: false },
+  { date: "2027-06-03", title: "대수능모의평가(3)", holiday: false },
+  { date: "2027-06-06", title: "현충일", holiday: true },
+  { date: "2027-06-28", title: "2차 정기시험", holiday: false },
+  { date: "2027-06-29", title: "2차 정기시험", holiday: false },
+  { date: "2027-06-30", title: "2차 정기시험", holiday: false },
+  { date: "2027-07-01", title: "2차 정기시험", holiday: false },
+  { date: "2027-07-02", title: "2차 정기시험", holiday: false },
+  { date: "2027-07-08", title: "전국연합학력평가(3)", holiday: false },
+  { date: "2027-07-16", title: "방학식", holiday: false },
+  { date: "2027-07-17", title: "제헌절", holiday: true },
+  { date: "2027-07-19", title: "대체휴일", holiday: true },
+  { date: "2027-08-09", title: "개학식", holiday: false },
+  { date: "2027-08-15", title: "광복절", holiday: true },
+  { date: "2027-08-16", title: "대체휴일", holiday: true },
+  { date: "2027-08-25", title: "전국연합평가(1,2)", holiday: false },
+  { date: "2027-08-25", title: "대수능모의평가(3)", holiday: false },
+  { date: "2027-09-14", title: "추석연휴", holiday: true },
+  { date: "2027-09-15", title: "추석", holiday: true },
+  { date: "2027-09-16", title: "추석연휴", holiday: true },
+  { date: "2027-09-17", title: "재량휴업일", holiday: true },
+  { date: "2027-09-27", title: "1차 정기시험", holiday: false },
+  { date: "2027-09-28", title: "1차 정기시험", holiday: false },
+  { date: "2027-09-29", title: "1차 정기시험", holiday: false },
+  { date: "2027-09-30", title: "1차 정기시험", holiday: false },
+  { date: "2027-10-03", title: "개천절", holiday: true },
+  { date: "2027-10-04", title: "대체휴일", holiday: true },
+  { date: "2027-10-09", title: "한글날", holiday: true },
+  { date: "2027-10-11", title: "대체휴일", holiday: true },
+  { date: "2027-10-19", title: "전국연합평가(1,2,3)", holiday: false },
+  { date: "2027-11-18", title: "대학수학능력시험일 (재량휴업일)", holiday: true },
+  { date: "2027-12-06", title: "2차 정기시험", holiday: false },
+  { date: "2027-12-07", title: "2차 정기시험", holiday: false },
+  { date: "2027-12-08", title: "2차 정기시험", holiday: false },
+  { date: "2027-12-09", title: "2차 정기시험", holiday: false },
+  { date: "2027-12-10", title: "2차 정기시험", holiday: false },
+  { date: "2027-12-22", title: "동아리발표회", holiday: false },
+  { date: "2027-12-25", title: "성탄절", holiday: true },
+  { date: "2027-12-27", title: "대체휴일", holiday: true },
+  { date: "2027-12-30", title: "종업/졸업식", holiday: false },
+  { date: "2028-01-01", title: "신정", holiday: true },
+  { date: "2028-01-26", title: "설연휴", holiday: true },
+  { date: "2028-01-27", title: "설날", holiday: true },
+  { date: "2028-01-28", title: "설연휴", holiday: true },
+  { date: "2028-02-03", title: "전교사 출근일", holiday: false }
 ];
