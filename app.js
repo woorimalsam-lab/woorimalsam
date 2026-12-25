@@ -1,5 +1,6 @@
 import { firebaseConfig, isConfigured } from "./config.js";
 import { academicEvents, academicMeta } from "./academic-calendar.js";
+import { lunarToSolar, solarToLunar, LUNAR_FIRST, LUNAR_LAST, LUNAR_MONTH_END } from "./lunar.js";
 
 // ============================================================
 //  전역 상태
@@ -21,11 +22,11 @@ function catColor(ev) {
 const state = {
   view: new Date(),        // 현재 보고 있는 달
   selected: null,          // 선택한 날짜 (YYYY-MM-DD)
-  events: [],              // 현재 달의 일정 (정규화된 형태)
   memos: [],               // 메모 목록
   allEvents: [],           // 클라우드 일정 전체 (로그인 시)
   user: null,              // Firebase 사용자
   synced: false,           // 클라우드 동기화 활성 여부
+  cloudReady: { events: false, memos: false, todos: false },   // 클라우드 자료를 처음 받아 왔는지
   editingEventId: null,    // 모달에서 수정 중인 일정 id
   filters: { personal: true, work: true, subject: true, academic: true }, // 레이어 표시 여부
   memoCats: [],            // 메모 항목(카테고리) 목록
@@ -106,26 +107,72 @@ function uid() {
 }
 
 // ---------- 일정 (클라우드=Firestore / 비로그인=로컬) ----------
-async function fetchEvents(monthDate) {
-  const prefix = `${monthDate.getFullYear()}-${pad(monthDate.getMonth() + 1)}`;
-  if (state.synced && fb) {
-    return state.allEvents.filter((e) => (e.date || "").startsWith(prefix));
+// 저장된 내 일정 그대로 (로그인=클라우드, 비로그인=이 기기)
+function savedEvents() {
+  const list = (state.synced && fb) ? state.allEvents : loadLocal(LOCAL_EVENTS_KEY);
+  return list
+    .filter((e) => e && e.date)
+    .map((e) => ({ ...e, category: CATEGORIES[e.category] ? e.category : "work" }));
+}
+// 화면에 보일 내 일정 (매년 반복 일정은 해마다 하나씩 펼친다)
+function userEvents() {
+  return savedEvents().flatMap(expandRepeat);
+}
+
+// ---------- 매년 반복 ----------
+// repeat: "solar"(양력) | "lunar"(음력 lunarMonth월 lunarDay일). date는 첫 번째 날짜(양력)이고 LUNAR_LAST년까지 펼친다.
+function expandRepeat(ev) {
+  if (!ev.repeat) return [ev];
+  const out = [];
+  const [y0, m, d] = ev.date.split("-").map(Number);
+  // 음력 11·12월은 양력으로 이듬해에 오므로 한 해 앞에서부터 본다
+  for (let y = y0 - 1; y <= LUNAR_LAST; y++) {
+    const date = ev.repeat === "lunar"
+      ? lunarToSolar(y, ev.lunarMonth, ev.lunarDay)
+      : ymd(new Date(y, m - 1, Math.min(d, new Date(y, m, 0).getDate())));   // 2월 29일은 평년에 28일
+    if (date && date >= ev.date) out.push({ ...ev, date, endDate: null });
   }
-  return loadLocal(LOCAL_EVENTS_KEY).filter((e) => e.date.startsWith(prefix));
+  return out;
+}
+function lunarText(ev) {
+  return `음력 ${ev.lunarMonth}월 ${ev.lunarDay === LUNAR_MONTH_END ? "마지막 날" : ev.lunarDay + "일"}`;
+}
+// 목록에서 반복 일정은 한 번만: 다가오는 첫 날짜, 모두 지났으면 마지막 날짜
+function oncePerRepeat(list) {
+  const today = todayStr();
+  const pick = new Map();
+  for (const e of list) {
+    if (!e.repeat) continue;
+    const cur = pick.get(e.id);
+    if (!cur || (cur.date < today && e.date > cur.date) || (e.date >= today && e.date < cur.date)) pick.set(e.id, e);
+  }
+  return list.filter((e) => !e.repeat || pick.get(e.id) === e);
+}
+// 끝나는 날 (하루짜리면 시작일과 같다)
+function eventEnd(ev) {
+  return ev.endDate && ev.endDate > ev.date ? ev.endDate : ev.date;
+}
+// Firestore에 저장하는 모양
+function eventDoc(ev) {
+  return {
+    title: ev.title,
+    date: ev.date,
+    endDate: eventEnd(ev) > ev.date ? ev.endDate : null,
+    allDay: !!ev.allDay,
+    start: ev.start || null,
+    end: ev.end || null,
+    desc: ev.desc || "",
+    category: ev.category || "work",
+    repeat: ev.repeat || null,
+    lunarMonth: ev.repeat === "lunar" ? ev.lunarMonth : null,
+    lunarDay: ev.repeat === "lunar" ? ev.lunarDay : null,
+  };
 }
 
 async function saveEvent(ev) {
   if (state.synced && fb) {
     const { addDoc, updateDoc, doc, collection } = fb.fs;
-    const data = {
-      title: ev.title,
-      date: ev.date,
-      allDay: !!ev.allDay,
-      start: ev.start || null,
-      end: ev.end || null,
-      desc: ev.desc || "",
-      category: ev.category || "work",
-    };
+    const data = eventDoc(ev);
     if (ev.id) {
       await updateDoc(doc(fb.db, "users", state.user.uid, "events", ev.id), data);
     } else {
@@ -167,13 +214,18 @@ function subscribeEvents() {
         id: d.id,
         title: x.title,
         date: x.date,
+        endDate: x.endDate || null,
         allDay: !!x.allDay,
         start: x.start || null,
         end: x.end || null,
         desc: x.desc || "",
         category: x.category || "work",
+        repeat: x.repeat || null,
+        lunarMonth: x.lunarMonth || null,
+        lunarDay: x.lunarDay || null,
       };
     });
+    state.cloudReady.events = true;
     refreshEvents();
   });
 }
@@ -186,159 +238,279 @@ function loadLocalMemos() {
 // ============================================================
 //  캘린더 렌더링
 // ============================================================
-async function refreshEvents() {
-  try {
-    state.events = await fetchEvents(state.view);
-  } catch (e) {
-    state.events = [];
-    console.error("일정 로드 오류", e);
-  }
+function refreshEvents() {
   renderCalendar();
   if (state.selected) renderDayDetail();
-  if (state.activeView === "home") renderTodayEvents();
+  if (state.activeView === "home") { renderDday(); renderTodayEvents(); }
 }
 
-// 학사일정(해당 달) — 읽기 전용 레이어
-function academicForMonth() {
-  const prefix = `${state.view.getFullYear()}-${pad(state.view.getMonth() + 1)}`;
-  return academicEvents
-    .filter((a) => a.date.startsWith(prefix))
-    .map((a, i) => ({
-      id: `ac-${a.date}-${i}`, title: a.title, date: a.date,
+// 학사일정: 여러 날 이어지는 같은 행사(시험 등)를 하나의 기간으로 묶는다 — 읽기 전용
+const academicRanges = (() => {
+  const out = [], last = new Map();
+  for (const a of [...academicEvents].sort((x, y) => x.date.localeCompare(y.date))) {
+    const prev = last.get(a.title);
+    if (prev && prev.holiday === !!a.holiday && ymdAdd(eventEnd(prev), 1) === a.date) {
+      prev.endDate = a.date;
+      continue;
+    }
+    const range = {
+      id: `ac-${a.date}-${a.title}`, title: a.title, date: a.date, endDate: null,
       allDay: true, start: null, end: null, desc: "",
-      category: "academic", holiday: a.holiday, readOnly: true,
-    }));
-}
-
-// 필터를 적용한, 화면에 보일 일정 전체
-function visibleEvents() {
-  const out = [];
-  for (const ev of state.events) {
-    const cat = ev.category || "work";
-    if (state.filters[cat]) out.push({ ...ev, category: cat });
+      category: "academic", holiday: !!a.holiday, readOnly: true,
+    };
+    out.push(range);
+    last.set(a.title, range);
   }
-  if (state.filters.academic) out.push(...academicForMonth());
   return out;
+})();
+
+// 정렬: 휴일 → 학사 → 여러 날 일정 → 종일 → 시간순
+function eventRank(e) {
+  if (e.category === "academic") return e.holiday ? 0 : 1;
+  return eventEnd(e) > e.date ? 2 : 3;
+}
+function compareInDay(a, b) {
+  return eventRank(a) - eventRank(b) || (a.start || "").localeCompare(b.start || "");
 }
 
-function eventsByDate() {
-  const map = {};
-  for (const ev of visibleEvents()) (map[ev.date] ||= []).push(ev);
-  // 정렬: 학사(공휴일 먼저) → 종일 → 시간순
-  for (const k in map) {
-    map[k].sort((a, b) => {
-      const rank = (e) => (e.category === "academic" ? 0 : 1);
-      if (rank(a) !== rank(b)) return rank(a) - rank(b);
-      return (a.start || "").localeCompare(b.start || "");
-    });
-  }
-  return map;
+// 분류 칩을 적용한 일정 전체 (내 일정 + 학사일정)
+function calendarEvents() {
+  const mine = userEvents().filter((e) => state.filters[e.category]);
+  return state.filters.academic ? [...academicRanges, ...mine] : mine;
+}
+function eventsOn(dateStr, list = calendarEvents()) {
+  return list.filter((e) => e.date <= dateStr && eventEnd(e) >= dateStr).sort(compareInDay);
+}
+
+function eventClass(ev) {
+  return ev.category === "academic" ? (ev.holiday ? "cat-holiday" : "cat-academic") : `cat-${ev.category}`;
+}
+// "오늘" · "진행 중" · "D-5" (지난 일정은 빈칸)
+function ddayText(ev) {
+  const today = todayStr();
+  if (eventEnd(ev) < today) return "";
+  if (ev.date > today) return `D-${dateDiffDays(today, ev.date)}`;
+  return eventEnd(ev) > ev.date ? "진행 중" : "오늘";
+}
+// "12월 25일 (금)" · "6월 28일 (월) ~ 7월 2일 (금)" — 올해가 아니면 연도도 붙인다
+function fmtEventDate(ev) {
+  const thisYear = String(new Date().getFullYear());
+  const one = (d) => (d.slice(0, 4) === thisYear ? "" : `${d.slice(0, 4)}년 `) + fmtDayTitle(d);
+  const end = eventEnd(ev);
+  if (end === ev.date) return one(ev.date);
+  return `${one(ev.date)} ~ ${end.slice(0, 4) === ev.date.slice(0, 4) ? fmtDayTitle(end) : one(end)}`;
 }
 
 function renderCalendar() {
   $("cal-title").textContent = fmtMonthTitle(state.view);
   const grid = $("calendar-grid");
-  grid.innerHTML = "";
+  const hadFocus = grid.contains(document.activeElement);
 
   const year = state.view.getFullYear();
   const month = state.view.getMonth();
-  const first = new Date(year, month, 1);
-  const startDay = first.getDay();             // 0=일
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const map = eventsByDate();
+  const lead = new Date(year, month, 1).getDay();   // 앞쪽 이전 달 칸 수 (0=일)
+  const cellCount = Math.ceil((lead + new Date(year, month + 1, 0).getDate()) / 7) * 7;
+  const list = calendarEvents();
   const today = todayStr();
 
-  // 앞쪽 이전 달 빈칸
-  const prevDays = new Date(year, month, 0).getDate();
-  for (let i = startDay - 1; i >= 0; i--) {
-    grid.appendChild(makeCell(new Date(year, month - 1, prevDays - i), true, map, today));
+  const cells = [];
+  for (let i = 0; i < cellCount; i++) {
+    const day = new Date(year, month, 1 - lead + i);
+    cells.push(makeCell(day, day.getMonth() !== month, list, today));
   }
-  // 이번 달
-  for (let d = 1; d <= daysInMonth; d++) {
-    grid.appendChild(makeCell(new Date(year, month, d), false, map, today));
-  }
-  // 뒤쪽 다음 달 빈칸 (6주 채우기)
-  const filled = startDay + daysInMonth;
-  const trailing = (7 - (filled % 7)) % 7;
-  for (let d = 1; d <= trailing; d++) {
-    grid.appendChild(makeCell(new Date(year, month + 1, d), true, map, today));
-  }
+  grid.replaceChildren(...cells);
+
+  // 키보드로는 달력에 한 번만 멈추고, 안에서는 화살표로 옮긴다
+  const stop = grid.querySelector(".cal-cell.selected") || grid.querySelector(".cal-cell:not(.other-month)");
+  stop.tabIndex = 0;
+  if (hadFocus) stop.focus({ preventScroll: true });
+
+  renderAgenda(list);
 }
 
-function makeCell(dateObj, otherMonth, map, today) {
-  const cell = document.createElement("div");
+function makeCell(dateObj, otherMonth, list, today) {
+  const cell = document.createElement("button");
+  cell.type = "button";
   cell.className = "cal-cell";
+  cell.tabIndex = -1;
   const dateStr = ymd(dateObj);
   const dow = dateObj.getDay();
+  const evs = eventsOn(dateStr, list);
+  cell.dataset.date = dateStr;
   if (otherMonth) cell.classList.add("other-month");
-  if (dow === 0) cell.classList.add("sun");
-  if (dow === 6) cell.classList.add("sat");
+  if (dow === 0 || evs.some((e) => e.holiday)) cell.classList.add("sun");
+  else if (dow === 6) cell.classList.add("sat");
   if (dateStr === today) cell.classList.add("today");
-  if (dateStr === state.selected) cell.classList.add("selected");
+  if (dateStr === state.selected) { cell.classList.add("selected"); cell.setAttribute("aria-current", "date"); }
+  cell.setAttribute("aria-label", [fmtDayTitle(dateStr), ...evs.map((e) => e.title)].join(", "));
 
-  const num = document.createElement("div");
+  const num = document.createElement("span");
   num.className = "cal-date";
   num.textContent = dateObj.getDate();
   cell.appendChild(num);
 
-  if (!otherMonth) {
-    const evs = map[dateStr] || [];
-    if (evs.length) {
-      const wrap = document.createElement("div");
-      wrap.className = "cal-ev-wrap";
-      const MAX = 3;
-      evs.slice(0, MAX).forEach((ev) => {
-        const bar = document.createElement("div");
-        bar.className = "cal-ev";
-        bar.style.background = catColor(ev);
-        bar.textContent = (ev.allDay || !ev.start) ? ev.title : `${ev.start} ${ev.title}`;
-        bar.title = ev.title;
-        wrap.appendChild(bar);
-      });
-      cell.appendChild(wrap);
-      if (evs.length > MAX) {
-        const more = document.createElement("div");
-        more.className = "cal-more";
-        more.textContent = `+${evs.length - MAX}개 더`;
-        cell.appendChild(more);
-      }
-    }
-    cell.addEventListener("click", () => selectDate(dateStr));
+  const MAX = 3;
+  for (const ev of evs.slice(0, MAX)) {
+    const bar = document.createElement("span");
+    bar.className = "cal-ev";
+    if (ev.date < dateStr && dow !== 0) bar.classList.add("from-prev");     // 전날에서 이어짐
+    if (eventEnd(ev) > dateStr && dow !== 6) bar.classList.add("to-next");  // 다음 날로 이어짐
+    bar.style.background = catColor(ev);
+    bar.textContent = (ev.allDay || !ev.start || ev.date < dateStr) ? ev.title : `${ev.start} ${ev.title}`;
+    bar.title = ev.title;
+    cell.appendChild(bar);
+  }
+  if (evs.length > MAX) {
+    const more = document.createElement("span");
+    more.className = "cal-more";
+    more.textContent = `+${evs.length - MAX}개 더`;
+    cell.appendChild(more);
   }
   return cell;
 }
 
+// 날짜 선택 — 다른 달의 날짜면 그 달로 넘어간다
 function selectDate(dateStr) {
   state.selected = dateStr;
+  if (ymd(state.view).slice(0, 7) !== dateStr.slice(0, 7)) {
+    const [y, m] = dateStr.split("-").map(Number);
+    state.view = new Date(y, m - 1, 1);
+  }
   renderCalendar();
   renderDayDetail();
 }
+function shiftMonth(n) {
+  state.view = new Date(state.view.getFullYear(), state.view.getMonth() + n, 1);
+  renderCalendar();
+}
+// 다른 화면이나 검색 결과에서 그 날짜의 달력으로
+function gotoCalendar(dateStr) {
+  setView("calendar");
+  selectDate(dateStr);
+}
+function onCalendarKey(e) {
+  const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+  const cell = e.target.closest(".cal-cell");
+  if (!step || !cell) return;
+  e.preventDefault();
+  selectDate(ymdAdd(cell.dataset.date, step));
+}
 
 function renderDayDetail() {
-  $("day-detail-title").textContent = fmtDayTitle(state.selected);
-  const list = $("event-list");
-  list.innerHTML = "";
-  const evs = eventsByDate()[state.selected] || [];
-  if (!evs.length) {
-    const li = document.createElement("li");
-    li.className = "empty-note";
-    li.textContent = "등록된 일정이 없습니다.";
-    list.appendChild(li);
-  } else {
-    evs.forEach((ev) => list.appendChild(makeEventItem(ev)));
-  }
-  $("add-event-btn").classList.remove("hidden");
+  $("day-detail-title").textContent = fmtEventDate({ date: state.selected });
+  const evs = eventsOn(state.selected);
+  $("event-list").replaceChildren(...(evs.length ? evs.map(makeEventItem) : [emptyNote("등록된 일정이 없습니다.")]));
+}
+
+// ---------- 이달의 일정 / 검색 결과 (한 줄에 하나, 누르면 그 날짜로) ----------
+function makeAgendaItem(ev, when, target = ev.date) {
+  const li = document.createElement("li");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = `agenda-item ${eventClass(ev)}`;
+  if (eventEnd(ev) < todayStr()) btn.classList.add("past");
+  const add = (cls, text) => {
+    const el = document.createElement("span");
+    el.className = cls;
+    el.textContent = text;
+    btn.appendChild(el);
+  };
+  add("agenda-when", when);
+  add("agenda-title", (ev.start && !ev.allDay ? `${ev.start} ` : "") + ev.title);
+  const dd = ddayText(ev);
+  if (dd) add("agenda-dday", dd);
+  btn.addEventListener("click", () => { closeCalSearch(); selectDate(target); });
+  li.appendChild(btn);
+  return li;
+}
+
+function renderAgenda(list) {
+  const ym = ymd(state.view).slice(0, 7);
+  const evs = list
+    .filter((e) => e.date.slice(0, 7) <= ym && eventEnd(e).slice(0, 7) >= ym)
+    .sort((a, b) => a.date.localeCompare(b.date) || compareInDay(a, b));
+  $("agenda-title").textContent = `${state.view.getMonth() + 1}월 일정`;
+  $("agenda-count").textContent = evs.length ? `${evs.length}건` : "";
+
+  // 같은 달이면 "7~11일", 달을 넘기면 "6.28~7.2"
+  const when = (ev) => {
+    const [, m, d] = ev.date.split("-").map(Number);
+    const [, em, ed] = eventEnd(ev).split("-").map(Number);
+    if (eventEnd(ev) === ev.date) return `${d}일 ${fmtDayTitle(ev.date).slice(-2, -1)}`;
+    return m === em ? `${d}~${ed}일` : `${m}.${d}~${em}.${ed}`;
+  };
+  $("agenda-list").replaceChildren(...(evs.length
+    ? evs.map((e) => makeAgendaItem(e, when(e), e.date.slice(0, 7) < ym ? `${ym}-01` : e.date))
+    : [emptyNote("이달에는 일정이 없습니다.")]));
+  $("cal-note").textContent = state.filters.academic ? academicMeta.note : "";
+}
+
+// 띄어쓰기를 무시하고 제목·메모에서 찾는다. 다가오는 일정 먼저, 지난 일정은 최근 것부터.
+function searchEvents(query) {
+  const squash = (t) => (t || "").replace(/\s+/g, "").toLowerCase();
+  const q = squash(query);
+  if (!q) return [];
+  const today = todayStr();
+  const hits = [...academicRanges, ...oncePerRepeat(userEvents())]
+    .filter((e) => squash(e.title).includes(q) || squash(e.desc).includes(q))
+    .sort((a, b) => a.date.localeCompare(b.date));
+  return [
+    ...hits.filter((e) => eventEnd(e) >= today),
+    ...hits.filter((e) => eventEnd(e) < today).reverse(),
+  ];
+}
+function renderCalSearch() {
+  const query = $("cal-search").value.trim();
+  $("cal-search-clear").classList.toggle("hidden", !query);
+  $("cal-search-panel").classList.toggle("hidden", !query);
+  if (!query) return;
+  const MAX = 40;
+  const hits = searchEvents(query);
+  $("cal-search-info").textContent = hits.length
+    ? `'${query}' ${hits.length}건${hits.length > MAX ? ` 중 ${MAX}건` : ""} — 누르면 그 날짜로 이동합니다`
+    : `'${query}'이(가) 들어간 일정이 없습니다.`;
+  $("cal-search-list").replaceChildren(...hits.slice(0, MAX).map((e) => makeAgendaItem(e, fmtEventDate(e))));
+}
+function closeCalSearch() {
+  $("cal-search").value = "";
+  renderCalSearch();
+}
+
+// ---------- 월 바로 고르기 ----------
+let pickerYear = 0;
+function toggleMonthPicker(open = $("month-picker").classList.contains("hidden")) {
+  $("month-picker").classList.toggle("hidden", !open);
+  $("cal-title").setAttribute("aria-expanded", String(open));
+  if (open) { pickerYear = state.view.getFullYear(); renderMonthPicker(); }
+}
+function renderMonthPicker() {
+  $("month-picker-year").textContent = `${pickerYear}년`;
+  const now = new Date();
+  $("month-picker-grid").replaceChildren(...Array.from({ length: 12 }, (_, m) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = `${m + 1}월`;
+    b.classList.toggle("active", pickerYear === state.view.getFullYear() && m === state.view.getMonth());
+    b.classList.toggle("now", pickerYear === now.getFullYear() && m === now.getMonth());
+    b.addEventListener("click", () => {
+      state.view = new Date(pickerYear, m, 1);
+      toggleMonthPicker(false);
+      renderCalendar();
+      $("cal-title").focus();
+    });
+    return b;
+  }));
 }
 
 function makeEventItem(ev) {
   const li = document.createElement("li");
   const isAcademic = ev.category === "academic";
-  const catClass = isAcademic ? (ev.holiday ? "cat-holiday" : "cat-academic") : `cat-${ev.category}`;
-  li.className = `event-item ${catClass}`;
+  li.className = `event-item ${eventClass(ev)}`;
 
   const time = document.createElement("span");
   time.className = "event-time";
   time.textContent = ev.allDay || !ev.start ? "종일" : ev.start;
+  if (ev.end && !ev.allDay && ev.start) time.append(document.createElement("br"), `~${ev.end}`);
 
   const info = document.createElement("div");
   info.className = "event-info";
@@ -346,6 +518,18 @@ function makeEventItem(ev) {
   title.className = "event-title-txt";
   title.textContent = ev.title;
   info.appendChild(title);
+  if (eventEnd(ev) > ev.date) {
+    const span = document.createElement("div");
+    span.className = "event-desc-txt";
+    span.textContent = fmtEventDate(ev);
+    info.appendChild(span);
+  }
+  if (ev.repeat) {
+    const rep = document.createElement("div");
+    rep.className = "event-desc-txt";
+    rep.textContent = ev.repeat === "lunar" ? `매년 · ${lunarText(ev)}` : "매년";
+    info.appendChild(rep);
+  }
   if (ev.desc) {
     const desc = document.createElement("div");
     desc.className = "event-desc-txt";
@@ -369,18 +553,25 @@ function makeEventItem(ev) {
 // ============================================================
 //  일정 모달
 // ============================================================
-function openEventModal(ev) {
+function openEventModal(shown) {
+  // 반복 일정은 펼친 하루가 아니라 저장된 원본을 고친다
+  const ev = shown && (savedEvents().find((e) => e.id === shown.id) || shown);
   state.editingEventId = ev ? ev.id : null;
   $("event-modal-title").textContent = ev ? "일정 수정" : "일정 추가";
   $("ev-category").value = ev && CATEGORIES[ev.category] ? ev.category : "work";
   $("ev-title").value = ev ? ev.title : "";
   $("ev-date").value = ev ? ev.date : state.selected || todayStr();
+  $("ev-enddate").value = ev && eventEnd(ev) > ev.date ? ev.endDate : "";
+  $("ev-enddate").min = $("ev-date").value;
   $("ev-start").value = ev && ev.start ? ev.start : "";
   $("ev-end").value = ev && ev.end ? ev.end : "";
   $("ev-allday").checked = ev ? ev.allDay || !ev.start : false;
   $("ev-desc").value = ev ? ev.desc : "";
   $("ev-delete").classList.toggle("hidden", !ev);
+  $("ev-repeat").value = ev?.repeat || "";
+  fillLunarInputs(ev);
   toggleTimeInputs();
+  toggleRepeatInputs();
   $("event-modal").classList.remove("hidden");
   $("ev-title").focus();
 }
@@ -396,29 +587,66 @@ function toggleTimeInputs() {
   $("ev-end").disabled = allday;
 }
 
+// 음력 칸 채우기: 저장된 음력 날짜가 있으면 그것, 없으면 날짜 칸의 양력을 음력으로 바꿔서
+function fillLunarInputs(ev) {
+  const opts = (from, to, unit) => Array.from({ length: to - from + 1 }, (_, i) => `<option value="${from + i}">${from + i}${unit}</option>`).join("");
+  $("ev-lunar-year").innerHTML = opts(LUNAR_FIRST, LUNAR_LAST, "년");
+  $("ev-lunar-month").innerHTML = opts(1, 12, "월");
+  $("ev-lunar-day").innerHTML = opts(1, 30, "일") + `<option value="${LUNAR_MONTH_END}">마지막 날</option>`;
+  const lunar = solarToLunar($("ev-date").value || todayStr()) || { year: LUNAR_FIRST, month: 1, day: 1 };
+  $("ev-lunar-year").value = lunar.year;
+  $("ev-lunar-month").value = ev?.lunarMonth || lunar.month;
+  $("ev-lunar-day").value = ev?.lunarDay || lunar.day;
+}
+function lunarInputs() {
+  return { year: Number($("ev-lunar-year").value), month: Number($("ev-lunar-month").value), day: Number($("ev-lunar-day").value) };
+}
+function toggleRepeatInputs() {
+  const repeat = $("ev-repeat").value;
+  $("ev-date-row").classList.toggle("hidden", repeat === "lunar");
+  $("ev-lunar-row").classList.toggle("hidden", repeat !== "lunar");
+  $("ev-enddate-label").classList.toggle("hidden", !!repeat);   // 반복 일정은 하루짜리만
+  $("ev-repeat-hint").classList.toggle("hidden", !repeat);
+  if (repeat === "lunar") {
+    const { year, month, day } = lunarInputs();
+    const dates = [year, year + 1].map((y) => lunarToSolar(y, month, day)).filter(Boolean);
+    $("ev-repeat-hint").textContent = `양력으로 ${dates.map((d) => `${d.slice(0, 4)}년 ${fmtDayTitle(d)}`).join(", ")}…`;
+  } else if (repeat) {
+    $("ev-repeat-hint").textContent = "고른 날짜부터 해마다 같은 날에 표시합니다.";
+  }
+}
+
 async function onSaveEvent() {
   const title = $("ev-title").value.trim();
-  const date = $("ev-date").value;
+  const repeat = $("ev-repeat").value || null;
+  const lunar = lunarInputs();
+  const date = repeat === "lunar" ? lunarToSolar(lunar.year, lunar.month, lunar.day) : $("ev-date").value;
   if (!title) return toast("제목을 입력하세요.");
   if (!date) return toast("날짜를 선택하세요.");
+  const endDate = repeat ? "" : $("ev-enddate").value;
+  if (endDate && endDate < date) return toast("끝나는 날이 시작하는 날보다 빠릅니다.");
   const allDay = $("ev-allday").checked;
   const ev = {
     id: state.editingEventId,
     title,
     date,
+    endDate: endDate > date ? endDate : null,
     allDay,
     start: allDay ? null : ($("ev-start").value || null),
     end: allDay ? null : ($("ev-end").value || null),
     desc: $("ev-desc").value.trim(),
     category: $("ev-category").value,
+    repeat,
+    lunarMonth: repeat === "lunar" ? lunar.month : null,
+    lunarDay: repeat === "lunar" ? lunar.day : null,
   };
   try {
     await saveEvent(ev);
     closeEventModal();
-    state.selected = date;
-    state.view = new Date(date + "T00:00:00");
+    // 반복 일정은 보고 있던 날짜 이후의 첫 날로
+    selectDate(expandRepeat(ev).find((e) => e.date >= state.selected)?.date || date);
+    refreshEvents();
     toast("일정을 저장했습니다.");
-    await refreshEvents();
   } catch (e) {
     console.error("일정 저장 오류", e);
     toast("저장에 실패했습니다.");
@@ -427,12 +655,12 @@ async function onSaveEvent() {
 
 async function onDeleteEvent() {
   if (!state.editingEventId) return;
-  if (!confirm("이 일정을 삭제할까요?")) return;
+  if (!confirm($("ev-repeat").value ? "매년 반복되는 일정입니다. 모든 해에서 삭제할까요?" : "이 일정을 삭제할까요?")) return;
   try {
     await deleteEvent({ id: state.editingEventId });
     closeEventModal();
     toast("일정을 삭제했습니다.");
-    await refreshEvents();
+    refreshEvents();
   } catch (e) {
     console.error("일정 삭제 오류", e);
     toast("삭제에 실패했습니다.");
@@ -583,7 +811,7 @@ async function addMemo() {
         desc: `메모에서 자동 등록:\n${text}`,
         category: "personal",
       });
-      await refreshEvents();
+      refreshEvents();
       toast(`📅 달력에도 추가했어요 — ${fmtDdayDate(hit.date)}${hit.time ? " " + hit.time : ""} '${hit.title}'`, 6000);
     }
   } catch (e) {
@@ -931,6 +1159,7 @@ function subscribeMemos() {
         createdAt: data.createdAt?.toMillis ? data.createdAt.toMillis() : Date.now(),
       };
     });
+    state.cloudReady.memos = true;
     renderMemos();
   });
 }
@@ -963,11 +1192,13 @@ async function initFirebase() {
       clearPersonalStateInMemory();
     } else if (user) {
       state.synced = true;
+      state.cloudReady = { events: false, memos: false, todos: false };
       subscribeMemos();
       subscribeEvents();
       subscribeTodos();
       subscribeState();   // 학생·자리배치·출결·관찰·진도·설정 기기 간 동기화
       refreshEvents();
+      if (startedLocked) { startedLocked = false; setView(homeView()); }
       // 로그인/세션복원 어느 경우든, 이 기기의 로컬 데이터가 있으면 1회 업로드 제안
       if (!migrationChecked) {
         migrationChecked = true;
@@ -1064,47 +1295,68 @@ async function maybeMigrateLocal(user) {
   );
   if (!ok) return;
 
-  const { addDoc, collection, Timestamp } = fb.fs;
-  let memoOk = 0, evOk = 0, todoOk = 0;
+  const res = await addMissingToCloud(user.uid, { memos: localMemos, events: localEvents, todos: localTodos });
 
-  // 메모 → Firestore (작성 시각 유지)
-  for (const m of localMemos) {
+  // 모두 올라간 종류만 이 기기에서 정리(중복 방지)
+  if (!res.memos.failed) saveLocal(LOCAL_MEMOS_KEY, []);
+  if (!res.events.failed) saveLocal(LOCAL_EVENTS_KEY, []);
+  if (!res.todos.failed) saveLocal(LOCAL_TODOS_KEY, []);
+
+  toast(`클라우드로 올렸습니다 (메모 ${res.memos.added}, 일정 ${res.events.added}, 할 일 ${res.todos.added})${describeSkips(res)}`);
+}
+
+// 같은 자료인지 가리는 기준과, Firestore에 저장하는 모양
+const LIST_KINDS = {
+  memos: {
+    lk: LOCAL_MEMOS_KEY,
+    key: (m) => JSON.stringify([m.text, m.createdAt || 0]),
+    toDoc: (m, ts) => ({ text: m.text, category: m.category || "", color: m.color || "default", pinned: !!m.pinned, createdAt: ts(m.createdAt) }),
+  },
+  events: {
+    lk: LOCAL_EVENTS_KEY,
+    key: (e) => JSON.stringify([e.title, e.date, eventEnd(e), e.start || "", e.desc || ""]),
+    toDoc: (e) => eventDoc(e),
+  },
+  todos: {
+    lk: LOCAL_TODOS_KEY,
+    key: (t) => JSON.stringify([t.text, t.createdAt || 0]),
+    toDoc: (t, ts) => ({ text: t.text, done: !!t.done, createdAt: ts(t.createdAt) }),
+  },
+};
+
+// 클라우드에 아직 없는 것만 더한다. 결과: { 종류: {added, skipped, failed} }
+async function addMissingToCloud(uidStr, lists) {
+  const { addDoc, collection, getDocs, Timestamp } = fb.fs;
+  const ts = (ms) => Timestamp.fromMillis(ms || Date.now());
+  const out = {};
+  for (const [name, kind] of Object.entries(LIST_KINDS)) {
+    const items = lists[name] || [];
+    const r = out[name] = { added: 0, skipped: 0, failed: 0 };
+    if (!items.length) continue;
+    const col = collection(fb.db, "users", uidStr, name);
     try {
-      await addDoc(collection(fb.db, "users", user.uid, "memos"), {
-        text: m.text,
-        category: m.category || "",
-        color: m.color || "default",
-        pinned: !!m.pinned,
-        createdAt: Timestamp.fromMillis(m.createdAt || Date.now()),
-      });
-      memoOk++;
-    } catch (e) { console.error("메모 업로드 실패", e); }
+      const snap = await getDocs(col);
+      const have = new Set(snap.docs.map((d) => {
+        const x = d.data();
+        return kind.key({ ...x, createdAt: x.createdAt?.toMillis ? x.createdAt.toMillis() : x.createdAt });
+      }));
+      for (const it of items) {
+        const k = kind.key(it);
+        if (have.has(k)) { r.skipped++; continue; }
+        try { await addDoc(col, kind.toDoc(it, ts)); have.add(k); r.added++; }
+        catch (e) { r.failed++; console.error("클라우드에 더하기 실패:", name, e); }
+      }
+    } catch (e) {
+      r.failed = items.length;   // 무엇이 있는지 모르면 더하지 않는다 (중복 방지)
+      console.error("클라우드 목록 읽기 실패:", name, e);
+    }
   }
-
-  // 일정 → Firestore
-  for (const ev of localEvents) {
-    try { await saveEvent({ ...ev, id: null }); evOk++; }
-    catch (e) { console.error("일정 업로드 실패", e); }
-  }
-
-  // 할 일 → Firestore
-  for (const t of localTodos) {
-    try {
-      await addDoc(collection(fb.db, "users", user.uid, "todos"), {
-        text: t.text,
-        done: !!t.done,
-        createdAt: Timestamp.fromMillis(t.createdAt || Date.now()),
-      });
-      todoOk++;
-    } catch (e) { console.error("할 일 업로드 실패", e); }
-  }
-
-  // 성공적으로 올라간 만큼 로컬에서 정리(중복 방지)
-  if (memoOk === localMemos.length) saveLocal(LOCAL_MEMOS_KEY, []);
-  if (evOk === localEvents.length) saveLocal(LOCAL_EVENTS_KEY, []);
-  if (todoOk === localTodos.length) saveLocal(LOCAL_TODOS_KEY, []);
-
-  toast(`클라우드로 올렸습니다 (메모 ${memoOk}, 일정 ${evOk}, 할 일 ${todoOk})`);
+  return out;
+}
+function describeSkips(res) {
+  const sum = (k) => Object.values(res).reduce((n, r) => n + r[k], 0);
+  return (sum("skipped") ? ` · 이미 있는 ${sum("skipped")}개는 건너뜀` : "")
+    + (sum("failed") ? ` · ${sum("failed")}개는 실패` : "");
 }
 
 async function logout() {
@@ -1154,59 +1406,49 @@ function fmtDdayDate(dateStr) {
   return `${m}월 ${d}일 (${wd})`;
 }
 
-// 다가오는 학사일정 D-Day (제목별 최근접 1개)
-function upcomingDdays(limit = 6) {
+// 다가오는 일정: 학사일정(제목별 가장 가까운 것 4개) + 내 일정(내일부터 3개)
+// 따로 뽑아서 합쳐야 내 일정이 많아도 시험·방학 같은 학사일정이 밀려나지 않는다
+function upcomingEvents() {
   const today = todayStr();
-  const byTitle = new Map();
-  for (const a of academicEvents) {
-    if (a.date < today) continue;
-    const prev = byTitle.get(a.title);
-    if (!prev || a.date < prev.date) byTitle.set(a.title, a);
-  }
-  return [...byTitle.values()]
-    .sort((x, y) => x.date.localeCompare(y.date))
-    .slice(0, limit)
-    .map((a) => ({ ...a, dday: dateDiffDays(today, a.date) }));
+  const titles = new Set();
+  const academic = academicRanges.filter((e) => {
+    if (eventEnd(e) < today || titles.has(e.title)) return false;
+    titles.add(e.title);
+    return true;
+  }).slice(0, 4);
+  const mine = oncePerRepeat(userEvents())
+    .filter((e) => e.date > today)
+    .sort((a, b) => a.date.localeCompare(b.date) || compareInDay(a, b))
+    .slice(0, 3);
+  return [...academic, ...mine].sort((a, b) => a.date.localeCompare(b.date) || compareInDay(a, b));
 }
 
 function renderDday() {
   const box = $("dday-list");
-  box.innerHTML = "";
-  const items = upcomingDdays(6);
-  if (!items.length) { box.appendChild(emptyNote("다가오는 학사일정이 없습니다.")); return; }
-  for (const it of items) {
-    const row = document.createElement("div");
-    row.className = "dday-item";
-    const badge = document.createElement("div");
-    badge.className = "dday-badge" + (it.dday <= 7 ? " soon" : "");
-    badge.textContent = it.dday === 0 ? "D-DAY" : `D-${it.dday}`;
-    const info = document.createElement("div");
+  const today = todayStr();
+  const items = upcomingEvents();
+  box.replaceChildren(...(items.length ? items.map((ev) => {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = `dday-item ${eventClass(ev)}`;
+    const badge = document.createElement("span");
+    badge.className = "dday-badge" + (dateDiffDays(today, ev.date) <= 7 ? " soon" : "");
+    badge.textContent = ddayText(ev);
+    const info = document.createElement("span");
     info.className = "dday-info";
-    const t = document.createElement("div"); t.className = "dday-title"; t.textContent = it.title;
-    const d = document.createElement("div"); d.className = "dday-date"; d.textContent = fmtDdayDate(it.date);
+    const t = document.createElement("span"); t.className = "dday-title"; t.textContent = ev.title;
+    const d = document.createElement("span"); d.className = "dday-date";
+    d.textContent = fmtEventDate(ev) + (ev.start && !ev.allDay ? ` ${ev.start}` : "");
     info.append(t, d);
     row.append(badge, info);
-    box.appendChild(row);
-  }
+    row.addEventListener("click", () => gotoCalendar(ev.date < today ? today : ev.date));
+    return row;
+  }) : [emptyNote("다가오는 일정이 없습니다.")]));
 }
 
 // 오늘 일정 (학사 + 내 일정)
 function todaysEvents() {
-  const today = todayStr();
-  const list = [];
-  for (const a of academicEvents) {
-    if (a.date === today) list.push({ title: a.title, allDay: true, start: null, category: "academic", holiday: a.holiday });
-  }
-  const userEv = (state.synced && fb) ? state.allEvents : loadLocal(LOCAL_EVENTS_KEY);
-  for (const e of userEv) {
-    if (e.date === today) list.push({ ...e, category: e.category || "work" });
-  }
-  list.sort((a, b) => {
-    const rank = (x) => (x.category === "academic" ? 0 : 1);
-    if (rank(a) !== rank(b)) return rank(a) - rank(b);
-    return (a.start || "").localeCompare(b.start || "");
-  });
-  return list;
+  return eventsOn(todayStr(), [...academicRanges, ...userEvents()]);
 }
 
 function renderTodayEvents() {
@@ -1216,9 +1458,7 @@ function renderTodayEvents() {
   if (!evs.length) { ul.appendChild(emptyNote("오늘 일정이 없습니다.")); return; }
   for (const ev of evs) {
     const li = document.createElement("li");
-    const isAca = ev.category === "academic";
-    const cls = isAca ? (ev.holiday ? "cat-holiday" : "cat-academic") : `cat-${ev.category}`;
-    li.className = `today-ev ${cls}`;
+    li.className = `today-ev ${eventClass(ev)}`;
     const time = document.createElement("span");
     time.className = "t-time";
     time.textContent = (ev.allDay || !ev.start) ? "종일" : ev.start;
@@ -1310,6 +1550,7 @@ function subscribeTodos() {
         return { id: d.id, text: x.text, done: !!x.done, createdAt: x.createdAt?.toMillis ? x.createdAt.toMillis() : Date.now() };
       })
       .sort((a, b) => (a.done - b.done) || (b.createdAt - a.createdAt));
+    state.cloudReady.todos = true;
     renderTodos();
   });
 }
@@ -1562,25 +1803,54 @@ function toggleTheme() {
 // ============================================================
 function bindEvents() {
   $("theme-btn").addEventListener("click", toggleTheme);
-  $("prev-month").addEventListener("click", () => {
-    state.view = new Date(state.view.getFullYear(), state.view.getMonth() - 1, 1);
-    refreshEvents();
+  $("prev-month").addEventListener("click", () => shiftMonth(-1));
+  $("next-month").addEventListener("click", () => shiftMonth(1));
+  $("today-btn").addEventListener("click", () => selectDate(todayStr()));
+  $("calendar-grid").addEventListener("click", (e) => {
+    const cell = e.target.closest(".cal-cell");
+    if (cell) selectDate(cell.dataset.date);
   });
-  $("next-month").addEventListener("click", () => {
-    state.view = new Date(state.view.getFullYear(), state.view.getMonth() + 1, 1);
-    refreshEvents();
+  $("calendar-grid").addEventListener("keydown", onCalendarKey);
+
+  // 월 바로 고르기
+  $("cal-title").addEventListener("click", () => toggleMonthPicker());
+  $("month-picker-prev").addEventListener("click", () => { pickerYear--; renderMonthPicker(); });
+  $("month-picker-next").addEventListener("click", () => { pickerYear++; renderMonthPicker(); });
+  document.addEventListener("click", (e) => {
+    // 누른 버튼이 다시 그려져 사라졌을 수 있으므로 지나온 경로로 판단
+    if (!e.composedPath().includes($("cal-nav"))) toggleMonthPicker(false);
   });
-  $("today-btn").addEventListener("click", () => {
-    state.view = new Date();
-    selectDate(todayStr());
-    refreshEvents();
+
+  // 일정 검색
+  $("cal-search").addEventListener("input", renderCalSearch);
+  $("cal-search-clear").addEventListener("click", () => { closeCalSearch(); $("cal-search").focus(); });
+
+  // Esc: 일정 창 → 월 고르기 → 검색 순으로 닫는다
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || e.isComposing) return;
+    if (!$("event-modal").classList.contains("hidden")) closeEventModal();
+    else if (!$("month-picker").classList.contains("hidden")) { toggleMonthPicker(false); $("cal-title").focus(); }
+    else if (document.activeElement === $("cal-search")) closeCalSearch();
   });
 
   $("add-event-btn").addEventListener("click", () => openEventModal(null));
+  $("add-today-btn").addEventListener("click", () => { state.selected = todayStr(); openEventModal(null); });
+  $("today-events").addEventListener("click", () => gotoCalendar(todayStr()));
+  $("ev-title").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) onSaveEvent(); });
+  $("ev-date").addEventListener("change", (e) => {
+    const end = $("ev-enddate");
+    end.min = e.target.value;
+    if (end.value && end.value < e.target.value) end.value = "";
+  });
   $("ev-cancel").addEventListener("click", closeEventModal);
   $("ev-save").addEventListener("click", onSaveEvent);
   $("ev-delete").addEventListener("click", onDeleteEvent);
   $("ev-allday").addEventListener("change", toggleTimeInputs);
+  $("ev-repeat").addEventListener("change", () => {
+    if ($("ev-repeat").value === "lunar") fillLunarInputs();
+    toggleRepeatInputs();
+  });
+  $("ev-lunar-row").addEventListener("change", toggleRepeatInputs);
   $("event-modal").addEventListener("click", (e) => {
     if (e.target.id === "event-modal") closeEventModal();
   });
@@ -1590,6 +1860,7 @@ function bindEvents() {
       const cat = chip.dataset.cat;
       state.filters[cat] = !state.filters[cat];
       chip.classList.toggle("active", state.filters[cat]);
+      chip.setAttribute("aria-pressed", String(state.filters[cat]));
       renderCalendar();
       if (state.selected) renderDayDetail();
     });
@@ -1613,7 +1884,7 @@ function bindEvents() {
 
   // 할 일
   $("add-todo-btn").addEventListener("click", addTodo);
-  $("todo-text").addEventListener("keydown", (e) => { if (e.key === "Enter") addTodo(); });
+  $("todo-text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) addTodo(); });
 
   // 홈의 최근 메모 → 누르면 메모 탭으로
   $("dash-memos")?.addEventListener("click", () => setView("memo"));
@@ -2508,13 +2779,13 @@ function studentLabel(sid) {
 function dataYears() {
   const set = new Set();
   const addFromDate = (d) => { if (d && d.length >= 4) set.add(d.slice(0, 4)); };
-  loadLocal(LOCAL_EVENTS_KEY).forEach((e) => addFromDate(e.date));
+  savedEvents().forEach((e) => addFromDate(e.date));
   Object.keys(attendance || {}).forEach(addFromDate);
   Object.values(observations || {}).forEach((arr) => arr.forEach((o) => addFromDate(o.date)));
   Object.values(progress || {}).forEach((arr) => arr.forEach((p) => addFromDate(p.date)));
   const yearOf = (ms) => { const d = new Date(ms || 0); return isNaN(d) ? null : String(d.getFullYear()); };
-  loadLocal(LOCAL_MEMOS_KEY).forEach((m) => { const y = yearOf(m.createdAt); if (y) set.add(y); });
-  loadLocal(LOCAL_TODOS_KEY).forEach((t) => { const y = yearOf(t.createdAt); if (y) set.add(y); });
+  state.memos.forEach((m) => { const y = yearOf(m.createdAt); if (y) set.add(y); });
+  state.todos.forEach((t) => { const y = yearOf(t.createdAt); if (y) set.add(y); });
   set.add(String(new Date().getFullYear()));
   return [...set].sort((a, b) => b.localeCompare(a));
 }
@@ -2529,6 +2800,7 @@ function fillAggYear() {
 async function exportYearAggregate() {
   const year = $("agg-year")?.value;
   if (!year) { toast("연도를 선택해 주세요"); return; }
+  if (!cloudLoaded()) return;
   try { await ensureXLSX(); } catch (e) { toast(e.message); return; }
 
   const CAT = { personal: "개인", work: "업무", subject: "교과", academic: "학사" };
@@ -2542,10 +2814,10 @@ async function exportYearAggregate() {
   const counts = {};
 
   // 일정
-  const evRows = [["날짜", "분류", "제목", "시간", "메모"]];
-  loadLocal(LOCAL_EVENTS_KEY).filter((e) => inYear(e.date))
+  const evRows = [["날짜", "끝나는 날", "분류", "제목", "시간", "메모"]];
+  userEvents().filter((e) => inYear(e.date))
     .sort((a, b) => a.date.localeCompare(b.date))
-    .forEach((e) => evRows.push([e.date, CAT[e.category] || e.category || "", e.title || "", e.allDay ? "종일" : (e.start || ""), e.desc || ""]));
+    .forEach((e) => evRows.push([e.date, eventEnd(e) > e.date ? e.endDate : "", CAT[e.category] || e.category || "", e.title || "", e.allDay ? "종일" : (e.start || ""), e.desc || ""]));
   counts["일정"] = addSheet("일정", evRows);
 
   // 출결
@@ -2582,14 +2854,14 @@ async function exportYearAggregate() {
 
   // 메모
   const moRows = [["작성일", "항목", "내용"]];
-  loadLocal(LOCAL_MEMOS_KEY).filter((m) => { const d = new Date(m.createdAt || 0); return !isNaN(d) && String(d.getFullYear()) === year; })
+  state.memos.filter((m) => { const d = new Date(m.createdAt || 0); return !isNaN(d) && String(d.getFullYear()) === year; })
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
     .forEach((m) => { const d = new Date(m.createdAt || 0); moRows.push([`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, m.category || "", m.text || ""]); });
   counts["메모"] = addSheet("메모", moRows);
 
   // 할 일
   const tdRows = [["작성일", "완료", "내용"]];
-  loadLocal(LOCAL_TODOS_KEY).filter((t) => { const d = new Date(t.createdAt || 0); return !isNaN(d) && String(d.getFullYear()) === year; })
+  state.todos.filter((t) => { const d = new Date(t.createdAt || 0); return !isNaN(d) && String(d.getFullYear()) === year; })
     .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
     .forEach((t) => { const d = new Date(t.createdAt || 0); tdRows.push([`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, t.done ? "완료" : "", t.text || ""]); });
   counts["할일"] = addSheet("할 일", tdRows);
@@ -2613,7 +2885,7 @@ function renderAggSummary(year, counts) {
   if (!counts) {
     const inYear = (d) => (d || "").startsWith(year + "-");
     counts = {
-      "일정": loadLocal(LOCAL_EVENTS_KEY).filter((e) => inYear(e.date)).length,
+      "일정": userEvents().filter((e) => inYear(e.date)).length,
       "출결": Object.keys(attendance || {}).filter((d) => d.startsWith(year + "-"))
         .reduce((n, d) => n + Object.values(attendance[d]).reduce((m, c) => m + Object.keys(c).length, 0), 0),
       "학생관찰": Object.values(observations || {}).reduce((n, arr) => n + arr.filter((o) => inYear(o.date)).length, 0),
@@ -2622,24 +2894,91 @@ function renderAggSummary(year, counts) {
   }
   box.innerHTML = Object.keys(counts).map((k) => `<span class="agg-chip">${k} <b>${counts[k]}</b></span>`).join("");
 }
-function exportData() {
+// 로그인 직후 클라우드 자료를 다 받기 전에 저장하면 빈 파일이 되므로 막는다
+function cloudLoaded() {
+  if (!state.synced || Object.values(state.cloudReady).every(Boolean)) return true;
+  toast("클라우드에서 자료를 불러오는 중입니다. 잠시 뒤에 다시 눌러 주세요.");
+  return false;
+}
+const LIST_LABELS = { events: "일정", memos: "메모", todos: "할 일" };
+const backupName = (key) => (key === "memocats" ? "memoCats" : key);   // 예전 백업 파일과 같은 이름
+
+function buildBackup() {
   const data = {
-    memos: loadLocal(LOCAL_MEMOS_KEY),
-    events: loadLocal(LOCAL_EVENTS_KEY),
-    todos: loadLocal(LOCAL_TODOS_KEY),
+    savedAt: new Date().toISOString(),
+    memos: state.memos,
+    events: savedEvents(),
+    todos: state.todos,
     timetable: loadLocal(LOCAL_TIMETABLE_KEY),
-    seating: loadLocal(LOCAL_SEATING_KEY),
-    students: loadLocal(LOCAL_STUDENTS_KEY),
-    settings: loadLocal(LOCAL_SETTINGS_KEY),
-    groupsets: loadLocal(LOCAL_GROUPSETS_KEY),
-    memoCats: loadLocal(LOCAL_MEMOCATS_KEY)
   };
+  const reg = syncRegistry();
+  for (const key of Object.keys(reg)) data[backupName(key)] = loadLocal(reg[key].lk);
+  return data;
+}
+// "일정 3개 · 메모 5개 · 출결" (비어 있는 항목은 뺀다)
+function describeBackup(data) {
+  const names = { ...LIST_LABELS, ...SYNC_LABELS };
+  return Object.keys(names)
+    .filter((k) => countOf(data[backupName(k)]))
+    .map((k) => {
+      const d = data[backupName(k)];
+      return Array.isArray(d) ? `${names[k]} ${d.length}개` : names[k];
+    }).join(" · ");
+}
+function exportData() {
+  if (!cloudLoaded()) return;
+  const data = buildBackup();
   const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
-  a.href = url; a.download = `내교실_${new Date().toISOString().split('T')[0]}.json`;
+  a.href = url; a.download = `내교실_${todayStr()}.json`;
   a.click();
-  toast("데이터 다운로드 완료");
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+  toast(`📥 백업했습니다 — ${describeBackup(data) || "저장된 자료가 없습니다"}`, 6000);
+}
+
+// 백업 복원: 일정·메모·할 일은 빠진 것만 더하고, 학생 명단·출결 같은 묶음 자료는 백업 내용으로 바꾼다
+async function restoreBackup(data) {
+  const summary = data && typeof data === "object" ? describeBackup(data) : "";
+  if (!summary) { toast("백업 파일이 아니거나 비어 있는 파일입니다"); return; }
+  const reg = syncRegistry();
+  const blobs = Object.keys(reg).filter((k) => countOf(data[backupName(k)]));
+  if (!confirm(
+    `백업 파일의 내용: ${summary}\n\n` +
+    `· 일정·메모·할 일은 지금 없는 것만 더합니다.\n` +
+    (blobs.length ? `· ${blobs.map((k) => SYNC_LABELS[k]).join(", ")}은(는) 백업 파일의 내용으로 바뀝니다.\n` : "") +
+    `${state.synced ? "· 같은 계정의 다른 기기에도 똑같이 반영됩니다.\n" : ""}\n복원할까요?`
+  )) return;
+
+  const lists = {};
+  for (const name of Object.keys(LIST_KINDS)) lists[name] = Array.isArray(data[name]) ? data[name].filter(Boolean) : [];
+  let res;
+  if (state.synced && fb) {
+    res = await addMissingToCloud(state.user.uid, lists);
+  } else {
+    res = {};
+    for (const [name, kind] of Object.entries(LIST_KINDS)) {
+      const now = loadLocal(kind.lk);
+      const have = new Set(now.map(kind.key));
+      const fresh = lists[name].filter((it) => !have.has(kind.key(it)));
+      saveLocal(kind.lk, [...now, ...fresh.map((it) => ({ ...it, id: it.id || uid() }))]);
+      res[name] = { added: fresh.length, skipped: lists[name].length - fresh.length, failed: 0 };
+    }
+    subscribeMemos();
+    subscribeTodos();
+  }
+
+  if (countOf(data.timetable)) { saveLocal(LOCAL_TIMETABLE_KEY, data.timetable); loadTimetable(); }
+  for (const key of blobs) {
+    const d = data[backupName(key)];
+    saveLocal(reg[key].lk, d);
+    reg[key].set(d);
+    if (key === "seating") loadSeating();   // 예전 모양의 자리배치도 읽을 수 있게
+    cloudSet(key, reg[key].get());
+  }
+  refreshEvents();
+  setView(state.activeView);
+  toast(`📤 복원했습니다 — ${Object.keys(res).map((k) => `${LIST_LABELS[k]} ${res[k].added}`).join(" · ")}개 더함${describeSkips(res)}`, 7000);
 }
 function importData() {
   $("import-file").click();
@@ -4640,21 +4979,13 @@ function bindEventsNew() {
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (evt) => {
-      try {
-        const data = JSON.parse(evt.target.result);
-        if (data.memos) saveLocal(LOCAL_MEMOS_KEY, data.memos);
-        if (data.events) saveLocal(LOCAL_EVENTS_KEY, data.events);
-        if (data.todos) saveLocal(LOCAL_TODOS_KEY, data.todos);
-        if (data.timetable) saveLocal(LOCAL_TIMETABLE_KEY, data.timetable);
-        if (data.seating) saveLocal(LOCAL_SEATING_KEY, data.seating);
-        if (data.students) saveLocal(LOCAL_STUDENTS_KEY, data.students);
-        if (data.settings) saveLocal(LOCAL_SETTINGS_KEY, data.settings);
-        if (data.groupsets) saveLocal(LOCAL_GROUPSETS_KEY, data.groupsets);
-        toast("데이터 가져오기 완료! 페이지를 새로고침하세요.");
-      } catch (e) {
-        toast("파일 형식이 올바르지 않습니다");
-      }
+    reader.onload = async (evt) => {
+      e.target.value = "";   // 같은 파일을 다시 고를 수 있게
+      let data;
+      try { data = JSON.parse(evt.target.result); }
+      catch { toast("파일 형식이 올바르지 않습니다"); return; }
+      try { await restoreBackup(data); }
+      catch (err) { console.error("복원 실패", err); toast("복원하는 중에 문제가 생겼습니다"); }
     };
     reader.readAsText(file);
   });
@@ -4678,7 +5009,7 @@ function bindEventsNew() {
 
   // 도구 - 투표 (선택지 클릭 = 1표, 이벤트 위임)
   $("vote-create-btn")?.addEventListener("click", createVote);
-  $("vote-option")?.addEventListener("keydown", (e) => { if (e.key === "Enter") createVote(); });
+  $("vote-option")?.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.isComposing) createVote(); });
   $("vote-display")?.addEventListener("click", (e) => {
     if (e.target.closest("[data-vote-reset]")) {
       if (voteState) { voteState.counts = voteState.options.map(() => 0); renderVote(); }
@@ -4844,6 +5175,13 @@ function bindEventsNew() {
   $("group-del-btn")?.addEventListener("click", deleteGroupSet);
 }
 
+// 로그인 확인이 늦게 끝나 '도구'로 시작했다면, 확인된 뒤 설정한 첫 화면으로 옮긴다
+let startedLocked = false;
+function homeView() {
+  const v = state.settings?.home || "home";
+  return $("view-" + v) ? v : "home";
+}
+
 async function start() {
   initTheme();
   bindEvents();
@@ -4878,21 +5216,21 @@ async function start() {
       state.synced = false;
       subscribeMemos();
       subscribeTodos();
-      await refreshEvents();
+      refreshEvents();
     }
   } else {
     // 로컬 모드
     subscribeMemos();
     subscribeTodos();
-    await refreshEvents();
+    refreshEvents();
   }
   renderDayDetail();
   renderSeating();
   renderStudents();
   try { guestUnlocked = sessionStorage.getItem(SESSION_UNLOCK_KEY) === "1"; } catch {}
   loadGuestRoster();
-  const startView = appLocked() ? "tools" : (state.settings?.home || "home");   // 비로그인은 도구만
-  setView(["home","timetable","seating","students","attendance","observe","calendar","memo","tools","settings"].includes(startView) ? startView : "home");
+  startedLocked = appLocked();   // 비로그인은 도구만
+  setView(startedLocked ? "tools" : homeView());
   applyAuthGate();
 }
 

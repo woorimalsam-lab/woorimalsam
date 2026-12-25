@@ -114,19 +114,34 @@ body {
   display: flex; align-items: center; justify-content: space-between;
   font-weight: 750; font-size: 1rem; letter-spacing: -0.02em; margin-bottom: 14px;
 }
-.linkbtn { border: none; background: transparent; color: var(--primary-text); font-weight: 600; cursor: pointer; font-size: 0.84rem; font-family: inherit; }
+.dash-links { display: flex; gap: 14px; }
+.linkbtn { border: none; padding: 0; background: transparent; color: var(--primary-text); font-weight: 600; cursor: pointer; font-size: 0.84rem; font-family: inherit; }
 
 /* D-Day */
 .dday-list { display: flex; flex-direction: column; gap: 8px; }
-.dday-item { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--accent-soft); }
+.dday-item {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 10px 12px; border: 1px solid transparent; border-left: 4px solid var(--muted); border-radius: 12px;
+  background: var(--accent-soft); color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+.dday-item:hover { border-color: var(--primary); }
+.dday-item:focus-visible, .agenda-item:focus-visible, .cal-title:focus-visible, .month-picker-grid button:focus-visible {
+  outline: none; box-shadow: 0 0 0 3px var(--ring);
+}
+.dday-item.cat-personal { border-left-color: var(--cat-personal); }
+.dday-item.cat-work { border-left-color: var(--cat-work); }
+.dday-item.cat-subject { border-left-color: var(--cat-subject); }
+.dday-item.cat-academic { border-left-color: var(--cat-academic); }
+.dday-item.cat-holiday { border-left-color: var(--cat-holiday); }
 .dday-badge { min-width: 56px; text-align: center; font-weight: 800; font-size: 0.98rem; color: var(--primary-text); }
 .dday-badge.soon { color: var(--danger-text); }
-.dday-info { flex: 1; min-width: 0; }
+.dday-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .dday-title { font-weight: 600; font-size: 0.92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dday-date { font-size: 0.8rem; color: var(--muted); }
 
 /* 오늘 일정 */
-.today-events { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.today-events { cursor: pointer; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .today-ev { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: 10px; border: 1px solid var(--line); border-left: 4px solid var(--muted); }
 .today-ev.cat-personal { border-left-color: var(--cat-personal); }
 .today-ev.cat-work { border-left-color: var(--cat-work); }
@@ -244,46 +259,6 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   .layout { grid-template-columns: 1fr; }
 }
 
-/* ---------- 모바일 최적화 ---------- */
-@media (max-width: 640px) {
-  /* 상단바: 한 줄로 압축 */
-  .topbar { padding: 10px 12px; gap: 8px; }
-  .brand { font-size: 1rem; white-space: nowrap; }
-  .account { gap: 6px; }
-  .user-name { display: none; }               /* 이름은 숨겨 공간 확보 */
-  .badge { font-size: 0.65rem; padding: 2px 7px; }
-  .topbar .btn { padding: 7px 10px; font-size: 0.82rem; }
-  #theme-btn.btn-icon { padding: 4px 8px; }
-
-  /* 탭바 / 여백 축소로 화면 폭 확보 */
-  .tabbar { padding: 5px 10px; }
-  .navbtn { padding: 8px 13px; font-size: 0.86rem; }
-  .main { padding: 12px 12px 40px; }
-  .panel { padding: 12px; border-radius: 12px; }
-  .panel-head { margin-bottom: 10px; }
-  .dash-grid { grid-template-columns: 1fr; gap: 12px; }
-  .dash-greeting h2 { font-size: 1.25rem; }
-
-  /* 달력 */
-  .cal-nav h2 { min-width: 92px; font-size: 1rem; }
-  .cal-nav .btn-icon { padding: 4px 8px; }
-  .calendar-grid { gap: 3px; }
-  .cal-cell { min-height: 66px; padding: 3px; border-radius: 8px; gap: 2px; }
-  .cal-date { font-size: 0.76rem; }
-  .weekday-row span { font-size: 0.72rem; }
-  .cal-ev { font-size: 0.56rem; padding: 1px 3px; border-radius: 3px; }
-  .cal-more { font-size: 0.56rem; }
-
-  /* 메모 작성 도구 줄바꿈 허용 */
-  .memo-compose-tools { flex-wrap: wrap; gap: 8px; }
-  .memo-cat-select { flex: 1; max-width: none; }
-
-  /* 일정 상세/모달 */
-  .event-item { padding: 9px 10px; }
-  .modal { padding: 12px; }
-  .modal-card { padding: 18px; }
-}
-
 .panel {
   background: var(--panel);
   border: 1px solid var(--line);
@@ -331,12 +306,53 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .chip:not(.active) { opacity: 0.55; }
 
 /* ---------- Calendar ---------- */
-.cal-nav { display: flex; align-items: center; gap: 6px; }
-.cal-nav h2 { min-width: 130px; text-align: center; }
+.cal-head { gap: 12px; }
+.cal-nav { position: relative; display: flex; align-items: center; gap: 4px; }
+.cal-nav h2 { min-width: 132px; text-align: center; }
+.cal-title {
+  border: none; background: transparent; color: inherit; font: inherit; letter-spacing: inherit;
+  padding: 5px 10px; border-radius: 10px; cursor: pointer; white-space: nowrap;
+}
+.cal-title::after { content: "▾"; margin-left: 5px; font-size: 0.8em; color: var(--muted); }
+.cal-title:hover, .cal-title[aria-expanded="true"] { background: var(--accent-soft); }
+#today-btn { margin-left: 4px; }
+
+/* 연도·달 고르기 */
+.month-picker {
+  position: absolute; top: calc(100% + 8px); left: 0; z-index: 9; width: 268px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow-lg); padding: 12px;
+}
+.month-picker-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+.month-picker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.month-picker-grid button {
+  border: 1px solid transparent; border-radius: 9px; padding: 9px 0; cursor: pointer;
+  background: var(--accent-soft); color: var(--ink); font-family: inherit; font-size: 0.86rem; font-weight: 600;
+}
+.month-picker-grid button:hover { border-color: var(--primary); }
+.month-picker-grid button.now { color: var(--primary-text); border-color: var(--primary-text); }
+.month-picker-grid button.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+
+/* 일정 검색 */
+.cal-head .cal-search-wrap { flex: 0 1 280px; margin-bottom: 0; }
+.cal-search-wrap .memo-search { min-width: 0; width: 100%; }
+.cal-search-panel {
+  border: 1px solid var(--line); border-radius: 14px; padding: 12px;
+  margin-bottom: 16px; max-height: 360px; overflow-y: auto;
+}
+.cal-search-panel p { margin: 0 0 8px 2px; }
+.cal-search-panel .agenda-when { flex-basis: 212px; }
+
+/* 넓은 화면: 달력 옆에 고른 날짜와 이달의 일정 */
+.cal-side { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 16px; }
+@media (min-width: 960px) {
+  .cal-layout { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 22px; align-items: start; }
+  .cal-side { margin-top: 0; border-top: none; padding-top: 0; border-left: 1px solid var(--line); padding-left: 22px; }
+}
 
 .weekday-row, .calendar-grid {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(7, minmax(0, 1fr));
 }
 .weekday-row {
   margin-bottom: 6px;
@@ -358,24 +374,28 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   border-radius: 10px;
   padding: 5px;
   cursor: pointer;
-  background: #fff;
+  background: var(--panel);
+  color: inherit; font: inherit; text-align: left;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
   gap: 3px;
   overflow: hidden;
   transition: background 0.1s ease, border 0.1s ease;
 }
 .cal-cell:hover { background: var(--accent-soft); }
-.cal-cell.other-month { background: #fafbfe; color: #98a0b3; cursor: default; }
-.cal-cell.other-month:hover { background: #fafbfe; }
+.cal-cell:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cal-cell.other-month { background: #fafbfe; color: #98a0b3; }
+.cal-cell.other-month .cal-ev { opacity: 0.45; }
 .cal-cell.today { background: var(--today); border-color: #ffd98a; }
 .cal-cell.selected { border-color: var(--primary); box-shadow: 0 0 0 2px var(--accent-soft); }
 .cal-date { font-size: 0.82rem; font-weight: 600; }
 .cal-cell.sun .cal-date { color: var(--sun); }
 .cal-cell.sat .cal-date { color: var(--sat); }
+.cal-cell.today.sun .cal-date { color: var(--danger-text); }   /* 노란 바탕에서도 읽히게 조금 더 진하게 */
 .cal-cell.other-month .cal-date { color: inherit; }
-/* 셀 안에 일정 제목 표시 (점 대신) */
-.cal-ev-wrap { display: flex; flex-direction: column; gap: 2px; overflow: hidden; }
+/* 셀 안에 일정 제목 표시 (점 대신) — 길면 두 줄까지 */
 .cal-ev {
   font-size: 0.72rem;
   font-weight: 600;
@@ -383,26 +403,40 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
   padding: 1px 5px;
   border-radius: 5px;
   color: #fff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  flex: 0 0 auto;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; word-break: break-all;
 }
+/* 여러 날 이어지는 일정은 칸 끝까지 붙여 한 줄처럼 보이게 */
+.cal-ev.from-prev { margin-left: -5px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.cal-ev.to-next { margin-right: -5px; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .cal-more { font-size: 0.7rem; color: var(--muted); padding-left: 3px; }
 
-/* 좁은 화면에서는 살짝 더 작게 */
-@media (max-width: 520px) {
-  .cal-ev { font-size: 0.58rem; padding: 1px 3px; }
-  .cal-cell { min-height: 76px; }
-}
-
 /* ---------- Day detail ---------- */
-.day-detail {
-  margin-top: 16px;
-  border-top: 1px solid var(--line);
-  padding-top: 14px;
+.day-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; }
+.cal-side h3 { margin: 0; font-size: 1rem; font-weight: 750; letter-spacing: -0.02em; }
+
+/* ---------- 이달의 일정 / 검색 결과 ---------- */
+.agenda { margin-top: 22px; }
+.agenda h3 { margin-bottom: 8px; }
+.agenda-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.agenda-item {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  border: none; border-radius: 9px; background: transparent; color: inherit;
+  padding: 7px 8px; font: inherit; font-size: 0.86rem; text-align: left; cursor: pointer;
 }
-.day-detail h3 { margin: 0 0 10px; font-size: 0.98rem; }
-.event-list { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.agenda-item:hover { background: var(--accent-soft); }
+.agenda-when { flex: 0 0 62px; font-size: 0.8rem; font-weight: 700; color: var(--muted); }
+.agenda-title { flex: 1; min-width: 0; padding-left: 10px; border-left: 3px solid var(--muted); word-break: keep-all; overflow-wrap: anywhere; line-height: 1.35; }
+.agenda-dday { flex: 0 0 auto; font-size: 0.76rem; font-weight: 700; color: var(--primary-text); }
+.agenda-item.cat-personal .agenda-title { border-left-color: var(--cat-personal); }
+.agenda-item.cat-work .agenda-title { border-left-color: var(--cat-work); }
+.agenda-item.cat-subject .agenda-title { border-left-color: var(--cat-subject); }
+.agenda-item.cat-academic .agenda-title { border-left-color: var(--cat-academic); }
+.agenda-item.cat-holiday .agenda-title { border-left-color: var(--cat-holiday); color: var(--cat-holiday); }
+.agenda-item.past .agenda-title { color: var(--muted); font-weight: 400; }
+.cal-note { margin: 14px 0 0; font-size: 0.76rem; line-height: 1.5; word-break: keep-all; }
+.event-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
 .event-item {
   display: flex;
   align-items: center;
@@ -420,7 +454,7 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .event-item.cat-academic { border-left-color: var(--cat-academic); cursor: default; }
 .event-item.cat-holiday { border-left-color: var(--cat-holiday); cursor: default; }
 .event-item.cat-holiday .event-title-txt { color: var(--cat-holiday); }
-.event-item.cat-academic:hover, .event-item.cat-holiday:hover { background: #fff; }
+.event-item.cat-academic:hover, .event-item.cat-holiday:hover { background: transparent; }
 .cat-tag {
   font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 6px;
   background: #eef1f6; color: var(--muted);
@@ -431,9 +465,9 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .cat-tag.academic { background: #fdf2e2; color: #95500a; }
 .cat-tag.holiday { background: #fdeaea; color: #b92a2f; }
 .event-time { font-size: 0.78rem; color: var(--primary-text); font-weight: 700; min-width: 46px; }
-.event-info { flex: 1; }
+.event-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .event-title-txt { font-weight: 600; font-size: 0.92rem; }
-.event-desc-txt { font-size: 0.8rem; color: var(--muted); }
+.event-desc-txt { font-size: 0.8rem; color: var(--muted); white-space: pre-line; }
 .empty-note { color: var(--muted); font-size: 0.88rem; padding: 6px 0; }
 
 /* ---------- Memo (Google Keep 스타일) ---------- */
@@ -634,7 +668,11 @@ input[type="checkbox"], input[type="radio"], input[type="range"] { accent-color:
 .modal-card h3 { margin: 0 0 4px; font-size: 1.15rem; font-weight: 800; letter-spacing: -0.02em; }
 .modal-card label { display: flex; flex-direction: column; gap: 5px; font-size: 0.85rem; font-weight: 600; color: var(--muted); }
 .modal-card .row { display: flex; gap: 12px; }
-.modal-card .row label { flex: 1; }
+.modal-card .row label { flex: 1; min-width: 0; }
+.label-hint { font-weight: 400; font-size: 0.78rem; }
+.modal-card label:has(.label-hint) { display: block; }
+.modal-card label:has(.label-hint) input { margin-top: 5px; }
+.ev-repeat-hint { margin: -6px 0 0; font-size: 0.8rem; }
 .checkbox-row { flex-direction: row !important; align-items: center; gap: 8px !important; }
 .checkbox-row input { width: auto; }
 .modal-actions { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
@@ -1249,6 +1287,7 @@ p.setting-hint { font-size: 0.82rem; line-height: 1.55; margin: 0 0 12px; }
   .att-row { grid-template-columns: minmax(84px, max-content) minmax(0, 1fr); }
   .att-note { grid-column: 2; grid-row: 1; }
   .att-segwrap { grid-column: 1 / -1; grid-row: 2; }
+  .att-btn { padding: 8px 7px; }   /* 375px 폭에서 한 줄에 들어가게 */
   .att-name { font-weight: 600; }
 }
 
@@ -1389,10 +1428,67 @@ p.setting-hint { font-size: 0.82rem; line-height: 1.55; margin: 0 0 12px; }
 [data-theme="dark"] .tt-time-input { background: #1f2430; border-color: #2a2e38; }
 [data-theme="dark"] .seating-seat.empty { color: #6a7183; }
 
+/* ---------- 모바일 최적화 ---------- */
+/* 기본 규칙보다 뒤에 있어야 적용된다 (미디어 쿼리는 우선순위를 높이지 않음) */
+@media (max-width: 640px) {
+  /* 상단바: 한 줄로 압축 */
+  .topbar { padding: 10px 12px; gap: 8px; }
+  .brand { font-size: 1rem; white-space: nowrap; }
+  .account { gap: 6px; }
+  .user-name { display: none; }               /* 이름은 숨겨 공간 확보 */
+  .badge { font-size: 0.65rem; padding: 2px 7px; }
+  .badge, .topbar .btn { white-space: nowrap; }
+  .badge:not(.synced) { display: none; }      /* 바로 옆에 '구글 로그인' 버튼이 있다 */
+  .topbar .btn { padding: 7px 10px; font-size: 0.82rem; }
+  #theme-btn.btn-icon { padding: 4px 8px; }
+
+  /* 탭바 / 여백 축소로 화면 폭 확보 */
+  .tabbar { padding: 5px 10px; }
+  .navbtn { padding: 8px 13px; font-size: 0.86rem; }
+  .main { padding: 12px 12px 40px; }
+  .panel { padding: 12px; border-radius: 12px; }
+  .panel-head { margin-bottom: 10px; }
+  .dash-grid { grid-template-columns: 1fr; gap: 12px; }
+  .dash-greeting { margin-bottom: 14px; }
+  .dash-greeting h2 { font-size: 1.25rem; }
+  /* 휴대폰 홈: 오늘 것부터 (오늘 일정 → 오늘 시간표 → 할 일 → 다가오는 일정 → 최근 메모) */
+  .dash-grid > :nth-child(1) { order: 4; }
+  .dash-grid > :nth-child(2) { order: 1; }
+  .dash-grid > :nth-child(3) { order: 5; }
+  .dash-grid > :nth-child(4) { order: 2; }
+  .dash-grid > :nth-child(5) { order: 3; }
+
+  /* 달력 */
+  .cal-nav h2 { min-width: 0; font-size: 1rem; }
+  .cal-nav #today-btn { margin-left: auto; }
+  .cal-head .cal-nav, .cal-head .cal-search-wrap { flex: 1 1 100%; }
+  .cal-nav .btn-icon { padding: 4px 8px; }
+  .calendar-grid { gap: 3px; }
+  .cal-cell { min-height: 58px; padding: 3px; border-radius: 8px; gap: 2px; }
+  .cal-date { font-size: 0.76rem; }
+  .weekday-row span { font-size: 0.72rem; }
+  .cal-ev { font-size: 0.64rem; line-height: 1.25; letter-spacing: -0.05em; padding: 1px 2px; border-radius: 3px; }
+  .cal-ev.from-prev { margin-left: -3px; }
+  .cal-ev.to-next { margin-right: -3px; }
+  .cal-more { font-size: 0.6rem; padding-left: 1px; letter-spacing: -0.05em; }
+  .cal-search-panel .agenda-item { flex-wrap: wrap; gap: 2px 10px; }
+  .cal-search-panel .agenda-when { flex: 1 0 100%; }
+
+  /* 메모 작성 도구 줄바꿈 허용 */
+  .memo-compose-tools { flex-wrap: wrap; gap: 8px; }
+  .memo-cat-select { flex: 1; max-width: none; }
+
+  /* 일정 상세/모달 */
+  .event-item { padding: 9px 10px; }
+  .modal { padding: 12px; }
+  .modal-card { padding: 18px; }
+}
+
 /* 모바일 확장 탭 */
 @media (max-width: 640px) {
-  .tabbar { padding: 5px 8px; justify-content: center; }
-  .navbtn { padding: 7px 11px; font-size: 0.82rem; }
+  /* 메뉴 10개를 다섯 개씩 두 줄로 고르게 */
+  .tabbar { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 5px 8px; }
+  .navbtn { justify-content: center; padding: 8px 2px; font-size: 0.82rem; white-space: nowrap; }
   .navicon { display: none; }
   .tools-grid { grid-template-columns: 1fr; }
   .timetable-grid th, .timetable-grid td { padding: 8px 4px; font-size: 0.72rem; height: 48px; }
